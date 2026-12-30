@@ -97,7 +97,7 @@ LiteLoaderQQNT 是 QQNT 的插件加载器，一般在 QQNT 的环境内简称�
 desktop\src-tauri\target\release\liteloader-desktop.exe
 ```
 
-如果是从 Release 下载的压缩包，直接双击里面的 `LiteLoaderQQNT.exe`。
+从 Release 下载的压缩包里，文件名同样是 `liteloader-desktop.exe`。
 
 **第三步：看窗口，点按钮**
 
