@@ -381,9 +381,10 @@ jobs:
           # 生成 SHA256 校验和，和 zip 一起上传。
           # 文件名用 SHA256SUMS.txt：既能 `sha256sum -c SHA256SUMS.txt`，
           # 也是绝大多数用户/脚本默认会找的命名。
-          ( cd dist && sha256sum "$(basename "${PKG}.zip")" > SHA256SUMS.txt )
+          # 注意：此时工作目录已经是 dist（上面 cd dist 过），不要再套一层 cd dist。
+          sha256sum "${PKG}.zip" > SHA256SUMS.txt
           echo "SHA256SUMS.txt 内容："
-          cat dist/SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       # 打包内容必须真的包含桌面程序，否则用户拿到的是一个"说了有但没有"的包。
       - name: Verify package contains desktop binary
