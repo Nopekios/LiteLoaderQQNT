@@ -34,8 +34,84 @@ jobs:
   syntax:
     uses: ./.github/workflows/syntax-check.yml
 
-  release:
+  # 桌面程序必须在 Windows 上构建：Tauri 依赖 MSVC 工具链与 WebView2，
+  # 无法在 ubuntu runner 上交叉编译出可用的 Windows exe。
+  # 产物通过 artifact 传给下面的打包 job。
+  build-desktop:
     needs: syntax
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Rust 稳定版即可；tauri 2 要求 1.77+。
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      # 缓存 Rust 依赖，否则每次发版都要全量编译 tauri 的数百个 crate。
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install desktop UI dependencies
+        working-directory: desktop/ui
+        run: npm ci
+
+      - name: Build desktop UI
+        working-directory: desktop/ui
+        run: npm run build
+
+      # 产物必须存在，否则后面打出来的包会缺桌面程序。
+      - name: Verify UI output
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f desktop/ui/dist/index.html ]; then
+            echo "::error::desktop/ui/dist/index.html 未生成"
+            exit 1
+          fi
+          echo "UI 构建产物已生成"
+
+      - name: Build desktop binary
+        working-directory: desktop/src-tauri
+        run: cargo build --release --locked
+
+      - name: Verify desktop binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXE="desktop/src-tauri/target/release/liteloader-desktop.exe"
+          if [ ! -f "$EXE" ]; then
+            echo "::error::未生成 $EXE"
+            exit 1
+          fi
+          SIZE=$(stat -c%s "$EXE" 2>/dev/null || stat -f%z "$EXE")
+          echo "桌面程序大小：${SIZE} 字节"
+          # 低于 1MB 说明构建异常（正常约 8MB 以上）
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::桌面程序体积异常：${SIZE} 字节，疑似构建失败"
+            exit 1
+          fi
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-binary
+          path: desktop/src-tauri/target/release/liteloader-desktop.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [syntax, build-desktop]
     runs-on: ubuntu-latest
 
     steps:
@@ -125,6 +201,26 @@ jobs:
         run: npm ci
         working-directory: launcher
 
+      # 桌面程序由 build-desktop job 在 windows-latest 上编译，
+      # 这里取回产物并放进发行包。
+      - name: Download desktop binary
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-binary
+          path: desktop-build
+
+      - name: Verify desktop binary is present
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXE="desktop-build/liteloader-desktop.exe"
+          if [ ! -f "$EXE" ]; then
+            echo "::error::未取到桌面程序产物，发行包会缺少桌面程序"
+            exit 1
+          fi
+          ls -lh "$EXE"
+          echo "桌面程序已就绪"
+
       # 发行包必须自带依赖，否则用户解压后根本跑不起来。
       # 放在打包之前校验，失败时不会产生半成品包。
       - name: Verify bundled launcher dependencies
@@ -151,6 +247,30 @@ jobs:
 
           # CHANGELOG 是这次新增的，存在才复制，避免因缺文件导致发版失败
           [ -f CHANGELOG.md ] && cp CHANGELOG.md "dist/${PKG}/" || true
+
+          # 桌面程序放在独立目录，避免与本体文件混在一起
+          mkdir -p "dist/${PKG}/desktop"
+          cp desktop-build/liteloader-desktop.exe "dist/${PKG}/desktop/"
+          # 桌面程序需要本体的 src/ 才能生成影子包，运行时按目录结构向上查找，
+          # 因此它的位置必须与 src/ 保持相对关系：desktop/ 与 src/ 同级。
+          # 用法说明单独成文件，内容用 printf 逐行写，避免 YAML 多行块解析问题。
+          {
+            printf '%s\n' 'LiteLoaderQQNT 桌面程序'
+            printf '%s\n' '======================'
+            printf '%s\n' ''
+            printf '%s\n' '这是图形界面版本，不需要安装 Node.js。'
+            printf '%s\n' ''
+            printf '%s\n' '使用方法：'
+            printf '%s\n' '  1. 完全退出 QQ（托盘图标右键 -> 退出，不是点窗口的 X）'
+            printf '%s\n' '  2. 双击 liteloader-desktop.exe'
+            printf '%s\n' '  3. 看窗口显示的当前状态，点对应按钮'
+            printf '%s\n' ''
+            printf '%s\n' '命令行的 install.bat / restore.bat 仍保留在 launcher 目录，'
+            printf '%s\n' '桌面程序出问题时可以用它们恢复。'
+            printf '%s\n' ''
+            printf '%s\n' '系统要求：Windows 10 及以上，需要 WebView2 运行时。'
+            printf '%s\n' 'Win11 一般自带；Win10 若双击无反应，可从微软官网安装 WebView2。'
+          } > "dist/${PKG}/desktop/使用说明.txt"
 
           # 清理不应进入发行包的开发残留
           rm -f "dist/${PKG}/launcher/package-lock.json"
@@ -265,32 +385,77 @@ jobs:
           echo "SHA256SUMS.txt 内容："
           cat dist/SHA256SUMS.txt
 
+      # 打包内容必须真的包含桌面程序，否则用户拿到的是一个"说了有但没有"的包。
+      - name: Verify package contains desktop binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="LiteLoaderQQNT-${RELEASE_TAG}"
+          if ! unzip -l "dist/${PKG}.zip" | grep -q "desktop/liteloader-desktop.exe"; then
+            echo "::error::发行包中缺少 desktop/liteloader-desktop.exe"
+            exit 1
+          fi
+          # 顺便确认三个组成部分都在
+          for f in "src/main.js" "launcher/install.bat" "desktop/liteloader-desktop.exe"; do
+            if unzip -l "dist/${PKG}.zip" | grep -q "${PKG}/${f}"; then
+              echo "OK  ${f}"
+            else
+              echo "::error::发行包中缺少 ${f}"
+              exit 1
+            fi
+          done
+          echo "发行包组成校验通过"
+
       - name: Upload release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.zip
             dist/SHA256SUMS.txt
+            desktop-build/liteloader-desktop.exe
           tag_name: ${{ env.RELEASE_TAG }}
           # 预发布不占用 latest，避免修复版被推到「最新版本」位置
           prerelease: ${{ steps.pre.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
-            ## 安装
+            ## 两种使用方式
+
+            ### 方式一：桌面程序（推荐，不需要 Node.js）
 
             1. 下载并解压本压缩包到任意位置
-            2. 完全退出 QQ（托盘图标右键 → 退出）
+            2. 完全退出 QQ（托盘图标右键 → 退出，不是点窗口的 ×）
+            3. 双击 `desktop\liteloader-desktop.exe`
+            4. 按窗口提示操作：显示「未安装」就点「安装」
+
+            桌面程序会显示当前状态（QQ 版本、安装位置、是否已生效），
+            出错时用中文说明「发生了什么 / 数据安不安全 / 下一步怎么办」。
+
+            如果双击后没有反应，多半是缺少 WebView2 运行时。
+            Win11 一般自带；Win10 可从
+            [微软官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装。
+
+            ### 方式二：命令行脚本（需要 Node.js）
+
+            1. 安装 [Node.js](https://nodejs.org) LTS
+            2. 完全退出 QQ
             3. 双击 `launcher\install.bat`
             4. 启动 QQ，在 设置 → LiteLoaderQQNT 确认
 
-            卸载：完全退出 QQ 后双击 `launcher\restore.bat`
-
             出问题先跑 `node launcher\doctor.js`，把输出贴到 Issue。
+
+            ## 卸载
+
+            桌面程序点「还原成原版」，或完全退出 QQ 后双击 `launcher\restore.bat`。
+
+            最直接的方式：删除下面这一个文件即可恢复原版。
+            ```
+            QQ安装目录\versions\<版本号>\resources\app.asar
+            ```
 
             ## 兼容性
 
             在 QQ 9.9.38-55812（Windows）上验证。
-            QQ 其他 build 请先运行自检脚本确认 fuse 状态。
+            QQ 其他 build 请先运行自检确认 fuse 状态。
 
             ## 原理
 
@@ -299,10 +464,13 @@ jobs:
 
             ## 校验
 
-            下载后可用附带的 `SHA256SUMS.txt` 核对压缩包完整性（先解压或与 zip 同目录）：
+            下载后可用附带的 `SHA256SUMS.txt` 核对压缩包完整性：
 
             ```bash
             sha256sum -c SHA256SUMS.txt
             ```
 
             Windows 下可用：`certutil -hashfile LiteLoaderQQNT-*.zip SHA256`
+
+            > **风险提示**：QQ 安全中心可能将插件加载器判定为非法外挂工具，
+            > 存在下线设备或封禁账号的风险，请自行评估后使用。

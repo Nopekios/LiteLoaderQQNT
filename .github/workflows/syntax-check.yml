@@ -82,3 +82,43 @@ jobs:
             echo "::error::有 ${fail} 个文件存在语法错误"
             exit 1
           fi
+
+  # 桌面程序是 Vue 3 单文件组件，JS 语法检查覆盖不到；
+  # 单独跑一次 vite 构建，既能校验 SFC 语法，也能确认产物真的能生成。
+  check-desktop-ui:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # 用 npm ci 而不是 npm install：要求 package-lock.json 与 package.json 一致，
+      # 避免 CI 装到与本地不同的依赖版本。
+      - name: Install desktop UI dependencies
+        working-directory: desktop/ui
+        run: npm ci
+
+      - name: Build desktop UI
+        working-directory: desktop/ui
+        run: npm run build
+
+      # 产物必须非空，否则 Tauri 打包时会得到一个空白窗口。
+      - name: Verify build output
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f desktop/ui/dist/index.html ]; then
+            echo "::error::desktop/ui/dist/index.html 未生成"
+            exit 1
+          fi
+          js_count=$(find desktop/ui/dist -name '*.js' | wc -l)
+          if [ "$js_count" -eq 0 ]; then
+            echo "::error::构建产物中没有 JS 文件"
+            exit 1
+          fi
+          echo "构建产物正常：index.html + ${js_count} 个 JS"
