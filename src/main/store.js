@@ -103,19 +103,20 @@ exports.getPluginConfig = (slug, config) => {
 exports.scanPluginDirectory = () => {
     fs.mkdirSync(LiteLoader.path.plugins, { recursive: true });
     const plugins = [];
-    for (const dirent of fs.readdirSync(LiteLoader.path.plugins, { withFileTypes: true })) {
-        const manifest_path = path.join(LiteLoader.path.plugins, dirent.name, "manifest.json");
-        if (!fs.existsSync(manifest_path)) continue;
+    const root = LiteLoader.path.plugins;
+    for (const dirent of fs.readdirSync(root, { withFileTypes: true })) {
+        const manifest_file = path.join(root, dirent.name, "manifest.json");
+        if (!fs.existsSync(manifest_file)) continue;
         // 单个插件的 manifest 损坏不能让整次扫描失败，
         // 否则一个坏插件就会让所有插件一起消失。
         try {
             plugins.push({
-                path: path.dirname(manifest_path),
-                manifest: JSON.parse(fs.readFileSync(manifest_path, "utf-8"))
+                path: path.dirname(manifest_file),
+                manifest: JSON.parse(fs.readFileSync(manifest_file, "utf-8"))
             });
         }
         catch (error) {
-            console.error(`[Store] 跳过无效的插件清单 ${manifest_path}:`, error?.message ?? error);
+            console.error(`[Store] 跳过无效的插件清单 ${manifest_file}:`, error?.message ?? error);
         }
     }
     return plugins;
