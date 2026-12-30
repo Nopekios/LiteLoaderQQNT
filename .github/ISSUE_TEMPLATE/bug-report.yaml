@@ -7,47 +7,45 @@ body:
   - type: markdown
     attributes:
       value: |
-        ## 感谢您愿意为 LiteLoaderQQNT 提交错误回报
-        ## 以下是一些注意事项，请务必阅读让我们能够更容易处理
+        ## 感谢提交错误回报
 
-        ### ❗ | 确定没有相同问题的ISSUE已被提出。
-        ### 🌎 | 请准确填写环境信息。
-        ### ❔ | 使用命令行模式启动进行复现，并提供完整日志内容。请自行删除日志内存在的个人信息及敏感内容。
-        ### 如果您不知道如何有效、精准地表述，我们建议您先阅读[《提问的智慧》](https://github.com/ryanhanwu/How-To-Ask-Questions-The-Smart-Way)，另有英文原文可供参考: [How to Ask Questions the Smart Way](http://www.catb.org/~esr/faqs/smart-questions.html)
+        ### ❗ | 请先确认没有相同问题的 Issue 已被提出。
+        ### 🌎 | 请准确填写环境信息，尤其是 **QQNT 的完整版本号（含 build）**。
+        ### 🔍 | 提交前请先运行自检脚本，它的输出能覆盖大部分常见问题。
 
-        #### 在 Windows 下显示终端日志
+        本仓库是社区维护的 fork，只做 Windows 平台。
+        上游 `LiteLoaderQQNT/LiteLoaderQQNT` 已归档，请不要前往上游仓库提交本 fork 的问题。
 
-        1. 桌面右键 QQ 图标，点击 "打开文件所在位置"。
-        2. 在出现的文件夹窗口内按住 `Shift` 右键，点击 "在此处打开命令窗口" 或 "在此处打开 PowerShell 窗口"。
-        3. 在弹出的控制台窗口内输入 ".\QQ.exe --enable-logging" 并按下 `Enter`。
+        #### 第一步：运行自检
 
-        #### 在 Linux 下显示终端日志
+        ```bat
+        node launcher\doctor.js
+        ```
 
-        1. 既然已经用上 Linux 了，那应该知道如何操作
+        把整段输出贴到下方「自检结果」中。它会核对 QQ 安装位置、签名文件清单、
+        Electron fuse 状态、影子包完整性、本体路径、插件 manifest 合法性。
 
-        ### 在 MacOS 下显示终端日志
+        #### 第二步：拿到加载器日志
 
-        1. 点按程序坞中的“启动台”图标，在搜索栏中键入 "终端"，然后点按 "终端"。
-        2. 在弹出的终端内输入 "open -a QQ" 并按下 `Enter`。
+        看 `logs\liteloader.log` 的最后 20 行。里面记录了入口启动、路径映射次数、
+        加载成功或失败的原因。**贴之前请自行删除日志中的用户名、聊天内容等敏感信息。**
+
+        #### 第三步：如果 QQ 完全起不来
+
+        完全退出 QQ，删除 `resources\app.asar` 即可恢复原版。
 
         ---
   - type: checkboxes
     id: terms
     attributes:
-      label: 请确保您已阅读以上注意事项，并勾选下方的确认框。
+      label: 请确保已阅读以上注意事项，并勾选下方的确认框。
       options:
-        - label: 我已知晓并同意，如果我不按照模板提供的指示进行填写，则我的 Issue 可能会被无条件关闭/锁定。
+        - label: 我已确认没有相同的 Issue 已被提出。
           required: true
-        - label: 我已使用一个全新安装的 QQNT 和最新的 LiteLoaderQQNT (当前 Commit / Release) 且无其他插件的环境下测试过，问题依旧存在。
+        - label: 我已知晓：若未按要求填写环境信息与自检结果，Issue 可能会被直接关闭。
           required: true
-        - label: 我已知晓并同意，如果我使用的是 Windows，则 Windows 和 QQNT 均需为 ARM64 或 x64 架构，否则我的 Issue 可能会被无条件关闭/锁定。
+        - label: 我已知晓：本仓库只支持 Windows，其他平台的问题可能无法处理。
           required: true
-        - label: 我已在 [Issue Tracker](https://github.com/LiteLoaderQQNT/LiteLoaderQQNT/issues) 中找过我要提出的问题，没有找到类似 Issue。
-          required: true
-        - label: 我已知晓并同意，此处仅用于汇报 LiteLoaderQQNT 框架中存在的问题，否则我的 Issue 可能会被无条件关闭/锁定。
-          required: true
-        - label: (可选) 我在同意上一条的同时, 同意本组织可能会代我向相关项目反馈该问题, 以便更好地解决该问题。
-          required: false
 
   - type: markdown
     attributes:
@@ -57,34 +55,33 @@ body:
   - type: input
     id: env-QQNT-version
     attributes:
-      label: QQNT 版本 (如在沙箱或类似 Flatpak 环境中运行, 请注明)
+      label: QQNT 完整版本号（必须含 build，例如 9.9.38-55812）
+      description: 在 `QQ安装目录\versions\config.json` 的 `curVersion` 字段可以查到
     validations:
       required: true
 
   - type: input
     id: env-LiteLoaderQQNT-version
     attributes:
-      label: LiteLoaderQQNT Release 版本（或 Commit Id）
+      label: LiteLoaderQQNT 版本（Release 标签或 Commit Id）
     validations:
       required: true
-
-  - type: input
-    id: env-dbghelp-version
-    attributes:
-      label: dbghelp 版本及架构 (如在 Windows 平台上运行, 请注明)
-    validations:
-      required: false
 
   - type: dropdown
     id: env-system
     attributes:
       label: 运行环境
-      description: 选择系统版本
       options:
-        - Windows
-        - Linux (请说明发行版)
-        - MacOS
-        - 其它（请在下方说明）
+        - Windows x64
+        - Windows ARM64
+        - 其它（请在补充说明中填写）
+    validations:
+      required: true
+
+  - type: textarea
+    id: self-check
+    attributes:
+      label: 自检结果（node launcher\doctor.js 的完整输出）
     validations:
       required: true
 
@@ -92,30 +89,29 @@ body:
     id: reproduce-steps
     attributes:
       label: 重现步骤
-      description: |
-        我们需要执行哪些操作才能让 Bug 出现？
-        简洁清晰的重现步骤能够帮助我们更迅速地定位问题所在。
+      description: 我们需要执行哪些操作才能让问题出现？
     validations:
       required: true
 
   - type: textarea
     id: expected-results
     attributes:
-      label: 期望的结果是什么？
+      label: 期望的结果
     validations:
       required: true
 
   - type: textarea
     id: actual-results
     attributes:
-      label: 实际的结果是什么？
+      label: 实际的结果
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 日志记录
+      label: 日志记录（logs\liteloader.log 最后 20 行）
+      description: 请先删除其中的用户名、聊天内容等敏感信息
     validations:
       required: true
 

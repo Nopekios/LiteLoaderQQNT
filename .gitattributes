@@ -1,0 +1,31 @@
+# 统一换行符，避免跨平台 checkout 后批处理脚本失效
+#
+# 背景：cmd.exe 按 OEM 代码页逐字节切分命令行。如果 .bat 用 LF 换行，
+# cmd 会把整段脚本当成一行，导致 '%P'、'nul' 之类的片段被当成命令执行。
+# chcp 65001 救不了这个问题，因为切分发生在代码页生效之前。
+#
+# 因此 .bat 必须强制以 CRLF 存入仓库，这样 CI 打出的 zip 在任何机器上都能双击运行。
+
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# 源码与配置统一 LF，避免 CRLF 混入 diff
+*.js    text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+
+# 二进制资源不做换行符转换
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.svg   text eol=lf
+*.asar  binary
+*.node  binary
+*.dll   binary

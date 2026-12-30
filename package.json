@@ -9,10 +9,16 @@
         "name": "LiteLoaderQQNT",
         "url": "https://github.com/LiteLoaderQQNT"
     },
-    "homepage": "https://liteloaderqqnt.github.io",
-    "bugs": "https://github.com/LiteLoaderQQNT/LiteLoaderQQNT/issues",
+    "contributors": [
+        {
+            "name": "Nopekios",
+            "url": "https://github.com/Nopekios"
+        }
+    ],
+    "homepage": "https://github.com/Nopekios/LiteLoaderQQNT",
+    "bugs": "https://github.com/Nopekios/LiteLoaderQQNT/issues",
     "repository": {
         "type": "git",
-        "url": "https://github.com/LiteLoaderQQNT/LiteLoaderQQNT.git"
+        "url": "https://github.com/Nopekios/LiteLoaderQQNT.git"
     }
 }

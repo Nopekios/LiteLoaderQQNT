@@ -1,0 +1,379 @@
+name: Smoke Test
+
+# 语法检查只能证明「能被解析」，证明不了「能跑」。
+# 本工作流补充三类在纯 Node 环境下就能做的真实校验：
+#   1. 运行时行为：加载 launcher/detect-qq.js，断言导出与跨平台健壮性
+#   2. 静态扫描：揪出 Node 24 已移除 / 已弃用的 API（语法合法但运行即崩）
+#   3. 交付物格式：.bat 必须 CRLF + 纯 ASCII，JSON 必须能解析
+#
+# 不做的事（已在对应步骤注释里写明原因）：
+#   - 不加载 src/main/** 与 src/preload/**：它们依赖 electron 与 QQ 内置的
+#     major.node（见 src/main/store.js），在 GitHub 托管的 Linux runner 上
+#     无法真实构造，写假 mock 只会制造假通过。
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # 1) launcher/detect-qq.js 是唯一一个不依赖 electron 的核心模块，
+      #    可以直接在纯 Node 下加载，因此拿它做真实的运行时冒烟。
+      #    Linux 上没有 QQ，也没有 reg.exe，detect() 必须安静地返回 null
+      #    而不是抛异常——这正是跨平台健壮性的最低要求。
+      - name: Smoke test launcher/detect-qq.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'JS'
+          const assert = require("node:assert");
+          const path = require("node:path");
+
+          const mod = require(path.resolve(process.cwd(), "launcher/detect-qq.js"));
+
+          // 导出契约：安装/还原/自检脚本都依赖这几个函数
+          for (const name of ["detect", "detectOrThrow", "candidateRoots"]) {
+            assert.strictEqual(typeof mod[name], "function", `detect-qq.js 缺少导出：${name}`);
+          }
+
+          // candidateRoots() 必须是干净的字符串数组
+          const roots = mod.candidateRoots();
+          assert.ok(Array.isArray(roots), "candidateRoots() 必须返回数组");
+          for (const r of roots) {
+            assert.strictEqual(typeof r, "string", "candidateRoots() 的每一项必须是字符串");
+            assert.ok(r.length > 0, "candidateRoots() 不应包含空字符串");
+          }
+
+          // 显式指定一个不存在的目录：任何平台都必须返回 null，而不是抛异常
+          process.env.LITELOADERQQNT_QQ_ROOT = "/nonexistent/liteloader-smoke-test";
+          assert.strictEqual(mod.detect(), null, "指定不存在的目录时 detect() 必须返回 null");
+
+          // detectOrThrow() 必须抛出带错误码的异常，调用方靠 code 分支处理
+          let code = null;
+          try { mod.detectOrThrow(); } catch (e) { code = e && e.code; }
+          assert.strictEqual(code, "QQ_NOT_FOUND", "探测失败时 detectOrThrow() 必须抛 code=QQ_NOT_FOUND");
+
+          // 不设环境变量、机器上也没有 QQ：detect() 同样必须返回 null。
+          // 这条断言在 Linux CI 上是有意义的（Windows 上会跳过，因为开发机可能真装了 QQ）
+          delete process.env.LITELOADERQQNT_QQ_ROOT;
+          if (process.platform !== "win32") {
+            assert.strictEqual(mod.detect(), null, "无 QQ 的 Linux 环境下 detect() 必须返回 null");
+          }
+
+          console.log("detect-qq.js 导出契约与空环境健壮性通过");
+          JS
+
+      # 1b) 在临时目录里造一棵假的 QQ 目录树，让 detect/detectAll 真正走一遍
+      #     readdir + withFileTypes 的代码路径。
+      #     这一步是刻意的：store.js 当初的 dirent.path 崩溃，就是在这条路径上
+      #     「语法合法、运行即崩」，而当时 plugins 目录为空，map() 根本没执行，
+      #     所以潜伏到装上第一个插件才炸。合成目录树让这段代码在 CI 里必然被执行。
+      - name: Smoke test detect-qq.js against a synthetic QQ tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # mktemp -d 在 Linux 上可用；这里不写死路径，避免并行 job 互踩
+          FAKE_ROOT="$(mktemp -d)"
+          export FAKE_ROOT
+          trap 'rm -rf "$FAKE_ROOT"' EXIT
+
+          mkdir -p "$FAKE_ROOT/versions/9.9.38-55812/resources/app"
+          mkdir -p "$FAKE_ROOT/versions/9.9.1-1/resources/app"
+          mkdir -p "$FAKE_ROOT/versions/not-a-version/resources/app"
+          printf '{"curVersion":"9.9.38-55812"}' > "$FAKE_ROOT/versions/config.json"
+          printf '{"name":"qq"}' > "$FAKE_ROOT/versions/9.9.38-55812/resources/app/package.json"
+          printf '{"name":"qq"}' > "$FAKE_ROOT/versions/9.9.1-1/resources/app/package.json"
+
+          LITELOADERQQNT_QQ_ROOT="$FAKE_ROOT" node --input-type=commonjs <<'JS'
+          const assert = require("node:assert");
+          const path = require("node:path");
+          const fs = require("node:fs");
+
+          const mod = require(path.resolve(process.cwd(), "launcher/detect-qq.js"));
+
+          // config.json 里的 curVersion 优先
+          const found = mod.detect();
+          assert.ok(found, "应当能识别合成出来的 QQ 目录树");
+          assert.strictEqual(found.version, "9.9.38-55812", "应优先返回 config.json 的 curVersion");
+          assert.strictEqual(path.basename(found.resources), "resources", "resources 应指向 resources 目录");
+
+          // detectAll 要列出全部版本，并忽略不像版本号的目录
+          const versions = mod.detectAll().map((x) => x.version).sort();
+          assert.deepStrictEqual(
+            versions,
+            ["9.9.1-1", "9.9.38-55812"],
+            "detectAll 应列出全部版本且忽略非版本号目录"
+          );
+
+          // 明确断言本用例跑在没有 Dirent.path 的环境下：
+          // 若将来有人把 withFileTypes 的用法写回 .path，这里会先在本地暴露
+          const dirent = fs.readdirSync(".", { withFileTypes: true })[0];
+          if (process.versions.node.split(".")[0] >= "24") {
+            assert.ok(!("path" in dirent), "Node 24 的 Dirent 应当已无 path 属性（本测试的前提）");
+          }
+
+          console.log("合成目录树端到端检查通过：detect() 与 detectAll() 均正常");
+          JS
+
+      # 2) 静态扫描：node --check 只证明语法合法。像 dirent.path 这种
+      #    「Node 21 弃用、Node 24 移除」的属性，语法上永远合法，
+      #    只能在启动后崩溃。这条黑名单就是为了拦住这一类。
+      #    命中时直接用 ::error 指向具体行，方便修。
+      - name: Scan for removed or deprecated Node APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'JS'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          // 用纯 JS 递归遍历，不 shell out 调 find：
+          // 免去引号转义问题，也避免 Windows 上 find 被解析成 C:\Windows\System32\find.exe
+          function walk(dir, acc = []) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (entry.name === "node_modules" || entry.name.startsWith(".git")) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full, acc);
+              else if (entry.isFile() && entry.name.endsWith(".js")) acc.push(full.split(path.sep).join("/"));
+            }
+            return acc;
+          }
+
+          const files = [...walk("src"), ...walk("launcher")].sort();
+
+          // [正则, 说明, 替代方案]
+          // 这里只放「确定已移除 / 已弃用」的明确 API，宁少勿多，避免误报把 CI 变成噪音。
+          // Dirent.path 单独用跨行正则处理：它只在 readdir(withFileTypes) 之后
+          // 紧跟着取的 .path 才成立，不能一概封杀 .path（LiteLoader.path.* 是自有对象）。
+          const banned = [
+            [/\bdirent\.path\b/, "Dirent.path", "Node 24 已移除，请改用 dirent.name + 已知父路径"],
+            [/\bnew Buffer\s*\(/, "new Buffer()", "已移除，请用 Buffer.from() / Buffer.alloc()"],
+            [/\bprocess\.binding\s*\(/, "process.binding()", "内部接口，跨版本随时消失"],
+            [/\bfs\.exists\s*\(/, "fs.exists()", "已弃用，请用 fs.existsSync()"],
+            [/\bcrypto\.createCipher\s*\(/, "crypto.createCipher()", "已移除，请用 createCipheriv()"],
+          ];
+
+          // 跨行匹配：withFileTypes 之后 200 个字符内出现的 .path
+          const direntPathRe = /withFileTypes[\s\S]{0,200}?\.\s*path\b/g;
+
+          let hits = 0;
+
+          for (const file of files) {
+            const content = fs.readFileSync(file, "utf8");
+
+            // 1) 逐行匹配明确的黑名单 API
+            content.split("\n").forEach((line, i) => {
+              for (const [re, label, hint] of banned) {
+                if (re.test(line)) {
+                  hits++;
+                  console.log(`::error file=${file},line=${i + 1}::使用了 ${label}：${hint}`);
+                }
+              }
+            });
+
+            // 2) 跨行匹配 Dirent.path（readdir(withFileTypes) 后紧接 .path）
+            for (const m of content.matchAll(direntPathRe)) {
+              const lineNo = content.slice(0, m.index).split("\n").length;
+              hits++;
+              console.log(
+                `::error file=${file},line=${lineNo}::从 withFileTypes 的 Dirent 上取 .path，Node 24 已移除该属性，请改用 dirent.name + 已知父路径`
+              );
+            }
+          }
+
+          if (hits > 0) {
+            console.error(`发现 ${hits} 处已移除/弃用 API，请修复后重新提交`);
+            process.exit(1);
+          }
+          console.log(`已扫描 ${files.length} 个文件，未发现已移除/弃用 API`);
+          JS
+
+      # 3) 相对 require 必须指向真实存在的文件。
+      #    这类错误 node --check 查不出来（它不解析 require 路径），
+      #    但会在启动瞬间 MODULE_NOT_FOUND。顺带把误引入的第三方依赖也拦住：
+      #    发行包只带 launcher/node_modules，多一个依赖用户就跑不起来。
+      - name: Verify relative require targets resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'JS'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { builtinModules, createRequire } = require("node:module");
+
+          const builtins = new Set(builtinModules);
+          // 这两个在运行时由 Electron / QQ 或 launcher/node_modules 提供，不算缺失
+          const allowedExternal = new Set(["electron", "@electron/asar"]);
+
+          function walk(dir, acc = []) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (entry.name === "node_modules" || entry.name.startsWith(".git")) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full, acc);
+              else if (entry.isFile() && entry.name.endsWith(".js")) acc.push(full);
+            }
+            return acc;
+          }
+
+          const files = [...walk("src"), ...walk("launcher")].sort();
+
+          const requireFrom = createRequire(path.resolve("src/main.js"));
+          let checked = 0;
+          let problems = 0;
+
+          for (const file of files) {
+            const src = fs.readFileSync(file, "utf8");
+            const re = /require\(\s*(["'])([^"']+)\1\s*\)/g;
+            let m;
+            while ((m = re.exec(src)) !== null) {
+              const id = m[2];
+              checked++;
+
+              if (id.startsWith(".")) {
+                try {
+                  requireFrom.resolve(path.resolve(path.dirname(file), id));
+                } catch (e) {
+                  problems++;
+                  console.log(`::error file=${file}::相对路径 require 解析失败：${id}`);
+                }
+              } else {
+                const bare = id.replace(/^node:/, "");
+                if (!builtins.has(bare) && !allowedExternal.has(id)) {
+                  problems++;
+                  console.log(`::error file=${file}::引入了未随发行包提供的依赖：${id}`);
+                }
+              }
+            }
+          }
+
+          if (problems > 0) {
+            console.error(`发现 ${problems} 处 require 问题`);
+            process.exit(1);
+          }
+          console.log(`已检查 ${checked} 处 require，全部可解析`);
+          JS
+
+      # 4) JSON 必须能解析。manifest.schema.json 是插件生态的契约文件，
+      #    一个多余逗号就会让所有插件的校验工具失效。
+      - name: Validate JSON files
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'JS'
+          const fs = require("node:fs");
+
+          const targets = [
+            "package.json",
+            "package-lock.json",
+            "launcher/package.json",
+            "launcher/package-lock.json",
+            "manifest.schema.json",
+            "src/common/static/config.json",
+          ];
+
+          let failed = 0;
+          for (const file of targets) {
+            if (!fs.existsSync(file)) {
+              console.error(`::error::缺少必要文件 ${file}`);
+              failed++;
+              continue;
+            }
+            try {
+              JSON.parse(fs.readFileSync(file, "utf8"));
+              console.log(`JSON 合法：${file}`);
+            } catch (e) {
+              console.error(`::error file=${file}::JSON 解析失败：${e.message}`);
+              failed++;
+            }
+          }
+
+          // manifest.schema.json 的核心约束顺手验一下，防止被误改成宽松 schema
+          try {
+            const schema = JSON.parse(fs.readFileSync("manifest.schema.json", "utf8"));
+            if (!Array.isArray(schema.required) || !schema.required.includes("manifest_version")) {
+              console.error("::error file=manifest.schema.json::schema 必须把 manifest_version 列为必填字段");
+              failed++;
+            }
+          } catch (e) {
+            // 解析失败上面已经记过一次，这里不重复计数
+          }
+
+          if (failed > 0) process.exit(1);
+          console.log("所有 JSON 文件校验通过");
+          JS
+
+      # 5) 两个真实踩过的坑，固化成门禁：
+      #    - .bat 用 LF 换行会让 cmd.exe 把整段脚本当成一行执行（chcp 也救不了，
+      #      因为切分发生在代码页生效之前）
+      #    - .bat 含非 ASCII 会因代码页问题被截断，所以中文提示必须由 Node 脚本输出
+      #
+      # 用 Node 实现而不是 grep：一是中文文件名在 for 通配里容易出问题，
+      # 二是 ASCII 判定要按字节做，交给 JS 的 Buffer 更直接，不依赖 grep -P 是否可用。
+      - name: Check batch file line endings and ASCII content
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'JS'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const dir = "launcher";
+          const bats = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith(".bat")).sort();
+
+          if (bats.length === 0) {
+            console.error("::error::launcher 目录下没有找到任何 .bat 安装脚本");
+            process.exit(1);
+          }
+
+          let failed = 0;
+
+          for (const name of bats) {
+            const file = path.join(dir, name);
+            const buf = fs.readFileSync(file);
+
+            // 按字节数 CR / LF，判断是否每行都是 CRLF
+            let cr = 0;
+            let lf = 0;
+            let nonAscii = 0;
+            for (const b of buf) {
+              if (b === 0x0d) cr++;
+              else if (b === 0x0a) lf++;
+              // 允许 0x0D / 0x0A（换行）与可打印 ASCII(0x20-0x7E)，其余一律算非 ASCII
+              else if (b < 0x20 || b > 0x7e) nonAscii++;
+            }
+
+            if (cr !== lf || cr === 0) {
+              failed++;
+              console.log(`::error file=${file}::必须使用 CRLF 换行（CR=${cr} LF=${lf}）；cmd.exe 遇到 LF 会把整段脚本当成一行执行`);
+            }
+
+            if (nonAscii > 0) {
+              failed++;
+              console.log(`::error file=${file}::必须为纯 ASCII（发现 ${nonAscii} 个非 ASCII 字节）；中文提示请由 Node 脚本输出`);
+            }
+
+            if (cr === lf && cr > 0 && nonAscii === 0) {
+              console.log(`OK  ${file}（CRLF ${cr} 行，纯 ASCII）`);
+            }
+          }
+
+          if (failed > 0) process.exit(1);
+          console.log(`${bats.length} 个批处理文件格式正确（CRLF + 纯 ASCII）`);
+          JS

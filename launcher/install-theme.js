@@ -1,16 +1,25 @@
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const https = require("https");
 
 const PROJECT_ROOT = path.dirname(__dirname);
 const LOG_DIR = path.join(PROJECT_ROOT, "logs");
 const LOG_FILE = path.join(LOG_DIR, "app.log");
-const WORK = path.join(PROJECT_ROOT, "backup", "_theme_dl");
-const TARGET = path.join(PROJECT_ROOT, "plugins", "liuli-dsh-theme");
+
+// 下载缓存放系统临时目录，不要放 backup/。
+// backup/ 是用户的还原资产目录，塞入下载缓存会让"备份"含义失真，
+// 也会在失败后留下无法辨认的残留文件。
+const WORK = path.join(os.tmpdir(), "liteloader-theme-cache");
 
 const REPO = "LilycleHeart/qqnt-liuli-theme";
 const BRANCH = "liteloader";
-const RAW = `https://raw.githubusercontent.com/${REPO}/${BRANCH}/`;
+const SLUG = "liuli-dsh-theme";
+const TARGET = path.join(PROJECT_ROOT, "plugins", SLUG);
+
+const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/${BRANCH}/`;
+const TREE_API = `https://api.github.com/repos/${REPO}/git/trees/${BRANCH}?recursive=1`;
+const TIMEOUT_MS = 30000;
 
 function log(level, module, message) {
     const ts = new Date().toLocaleString("sv-SE").replace("T", " ");
@@ -25,114 +34,204 @@ function log(level, module, message) {
 function fatal(what, safe, next) {
     log("ERROR", "装主题", what);
     console.error("\n========================================");
-    console.error(`出错了：${what}`);
-    console.error(`数据安全：${safe}`);
-    console.error(`下一步：${next}`);
+    console.error("出错了：" + what);
+    console.error("数据安全：" + safe);
+    console.error("下一步：" + next);
     console.error("========================================\n");
     process.exit(1);
 }
 
-function fetchTo(url, dest) {
+/** 带超时与重定向跟随的 GET，返回 Buffer */
+function httpGet(url, depth = 0) {
     return new Promise((resolve, reject) => {
-        const go = (u, depth) => {
-            if (depth > 5) return reject(new Error("重定向过多"));
-            https.get(u, { headers: { "User-Agent": "node" } }, (res) => {
-                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                    res.resume();
-                    return go(res.headers.location, depth + 1);
+        if (depth > 5) return reject(new Error("重定向次数过多"));
+        const req = https.get(url, {
+            headers: {
+                "User-Agent": "LiteLoaderQQNT-fork-installer",
+                "Accept": "application/vnd.github+json",
+            },
+        }, (res) => {
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                res.resume();
+                return resolve(httpGet(res.headers.location, depth + 1));
+            }
+            if (res.statusCode === 403) {
+                res.resume();
+                return reject(new Error("GitHub 拒绝访问（可能是请求过于频繁），请稍后重试"));
+            }
+            if (res.statusCode !== 200) {
+                res.resume();
+                return reject(new Error("HTTP " + res.statusCode));
+            }
+            const chunks = [];
+            let received = 0;
+            res.on("data", (c) => {
+                received += c.length;
+                if (received > 50 * 1024 * 1024) {
+                    req.destroy(new Error("响应体积异常，已中止"));
                 }
-                if (res.statusCode !== 200) {
-                    res.resume();
-                    return reject(new Error(`HTTP ${res.statusCode}`));
-                }
-                fs.mkdirSync(path.dirname(dest), { recursive: true });
-                const out = fs.createWriteStream(dest);
-                res.pipe(out);
-                out.on("finish", () => out.close(() => resolve()));
-                out.on("error", reject);
-            }).on("error", reject);
-        };
-        go(url, 0);
+                chunks.push(c);
+            });
+            res.on("end", () => resolve(Buffer.concat(chunks)));
+            res.on("error", reject);
+        });
+        req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error("请求超时（" + TIMEOUT_MS / 1000 + " 秒）")));
+        req.on("error", reject);
     });
 }
 
+function download(url, dest) {
+    return httpGet(url).then((buf) => {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, buf);
+        return buf.length;
+    });
+}
+
+async function fetchTree() {
+    log("INFO", "装主题", "从 GitHub 获取文件清单");
+    const raw = await httpGet(TREE_API);
+    const json = JSON.parse(raw.toString("utf8"));
+    if (!Array.isArray(json.tree)) throw new Error("GitHub 返回的文件清单格式异常");
+    return json.tree.filter((t) => t.type === "blob");
+}
+
+/** 防止仓库里的路径穿越到缓存目录之外 */
+function safeJoin(base, rel) {
+    const resolved = path.resolve(base, rel);
+    const baseResolved = path.resolve(base);
+    if (resolved !== baseResolved && !resolved.startsWith(baseResolved + path.sep)) {
+        throw new Error("文件清单中包含非法路径：" + rel);
+    }
+    return resolved;
+}
+
 async function main() {
-    log("INFO", "装主题", "开始下载琉璃主题（liteloader 分支）");
+    log("INFO", "装主题", "开始安装琉璃主题（" + REPO + " @ " + BRANCH + "）");
 
-    const treeFile = path.join(WORK, "tree.json");
-    if (!fs.existsSync(treeFile)) {
-        fatal("缺少文件清单。", "没有改动任何东西。", "先获取 tree.json 再重试。");
+    if (fs.existsSync(TARGET)) {
+        log("WARN", "装主题", "目标目录已存在，将先备份再替换");
     }
-    const tree = JSON.parse(fs.readFileSync(treeFile, "utf8"));
-    const blobs = tree.tree.filter(t => t.type === "blob");
 
-    // 不装截图，省空间也无必要
-    const wanted = blobs.filter(b => !b.path.startsWith("assets/screenshots/") && b.path !== ".gitignore");
-    log("INFO", "装主题", `需下载 ${wanted.length} 个文件（跳过截图）`);
+    let blobs;
+    try {
+        blobs = await fetchTree();
+    } catch (e) {
+        fatal("获取主题文件清单失败：" + e.message,
+            "没有改动任何东西，QQ 与现有插件均未受影响。",
+            "检查网络连接后重新运行。若持续失败，可手动从 " + REPO + " 下载后放入 plugins/" + SLUG + "。");
+    }
 
-    let ok = 0;
+    // 跳过截图与 git 元数据，减少下载量
+    const wanted = blobs.filter((b) =>
+        !b.path.startsWith("assets/screenshots/") && b.path !== ".gitignore"
+    );
+    if (wanted.length === 0) {
+        fatal("文件清单为空。", "没有改动任何东西。", "上游分支可能已变更，请联系维护者。");
+    }
+    log("INFO", "装主题", "需下载 " + wanted.length + " 个文件");
+
+    fs.rmSync(WORK, { recursive: true, force: true });
+    fs.mkdirSync(WORK, { recursive: true });
+
+    let done = 0;
     for (const b of wanted) {
-        const dest = path.join(WORK, b.path);
-        if (fs.existsSync(dest) && fs.statSync(dest).size === b.size) { ok++; continue; }
+        const dest = safeJoin(WORK, b.path);
         try {
-            await fetchTo(RAW + b.path, dest);
-            const got = fs.statSync(dest).size;
-            if (got !== b.size) {
-                fatal(`${b.path} 下载后大小不符：预期 ${b.size}，实际 ${got}`,
-                    "QQ 未受影响，主题未安装。", "网络可能不稳定，重试一次。");
+            const got = await download(RAW_BASE + b.path, dest);
+            if (got === 0) {
+                fatal("下载 " + b.path + " 得到空文件。", "主题未安装，QQ 未受影响。", "检查网络后重试。");
             }
-            ok++;
         } catch (e) {
-            fatal(`下载 ${b.path} 失败：${e.message}`, "QQ 未受影响，主题未安装。", "检查网络后重试。");
+            fatal("下载 " + b.path + " 失败：" + e.message,
+                "主题未安装，QQ 与现有插件均未受影响。",
+                "检查网络后重试。");
         }
+        done++;
+        if (done % 10 === 0) log("INFO", "装主题", "已下载 " + done + "/" + wanted.length);
     }
-    log("INFO", "装主题", `全部下载完成：${ok}/${wanted.length}`);
+    log("INFO", "装主题", "下载完成：" + done + " 个文件");
 
-    // 校验 manifest 关键字段
-    const mf = JSON.parse(fs.readFileSync(path.join(WORK, "manifest.json"), "utf8"));
-    log("INFO", "装主题", `manifest: slug=${mf.slug} version=${mf.version} type=${mf.type}`);
+    // 校验 manifest
+    const manifestPath = path.join(WORK, "manifest.json");
+    if (!fs.existsSync(manifestPath)) {
+        fatal("主题包缺少 manifest.json。", "主题未安装。", "上游结构异常，请联系维护者。");
+    }
+    let mf;
+    try {
+        mf = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    } catch (e) {
+        fatal("manifest.json 不是合法 JSON。", "主题未安装。", "上游结构异常，请联系维护者。");
+    }
+    log("INFO", "装主题", "manifest 校验：slug=" + mf.slug + " version=" + mf.version + " type=" + mf.type);
+
     for (const key of ["main", "preload", "renderer"]) {
         const p = mf.injects && mf.injects[key];
-        if (!p) fatal(`manifest 缺少 injects.${key}`, "主题未安装。", "manifest 结构异常，请联系 AI。");
-        const f = path.join(WORK, p.replace(/^\.\//, ""));
-        if (!fs.existsSync(f)) fatal(`manifest 指向的 ${key} 文件不存在：${p}`, "主题未安装。", "文件不完整，重试。");
+        if (!p) {
+            fatal("manifest 缺少 injects." + key + "。", "主题未安装。", "上游 manifest 结构异常。");
+        }
+        const f = safeJoin(WORK, p.replace(/^\.\//, ""));
+        if (!fs.existsSync(f)) {
+            fatal("manifest 指向的 " + key + " 文件不存在：" + p, "主题未安装。", "下载不完整，重试一次。");
+        }
     }
 
-    // 安装到 plugins
+    // 先完整复制到插件目录下的临时名，全部就绪后再改名，
+    // 避免中途失败留下半个插件被加载器读到。
+    const stagingDir = path.join(PROJECT_ROOT, "plugins", "." + SLUG + ".installing");
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    try {
+        for (const b of wanted) {
+            const src = safeJoin(WORK, b.path);
+            const dest = safeJoin(stagingDir, b.path);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(src, dest);
+        }
+
+        // 逐个核对是否复制完整
+        for (const b of wanted) {
+            const dest = safeJoin(stagingDir, b.path);
+            if (!fs.existsSync(dest) || fs.statSync(dest).size === 0) {
+                fatal("复制后校验失败：" + b.path, "正在清理临时文件，现有插件未受影响。", "重试一次。");
+            }
+        }
+    } catch (e) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        fatal("写入插件目录失败：" + e.message,
+            "临时文件已清理，现有插件未受影响。",
+            "确认 plugins 目录可写后重试。");
+    }
+
+    // 备份旧版本
     if (fs.existsSync(TARGET)) {
-        log("WARN", "装主题", "目标目录已存在，先备份再替换");
-        const ts = new Date().toLocaleString("sv-SE").replace(/[-: ]/g, "").replace("T", "-").slice(0, 15);
-        const bak = path.join(PROJECT_ROOT, "backup", `theme-${ts}`);
-        fs.cpSync(TARGET, bak, { recursive: true });
-        log("INFO", "装主题", `旧版本已备份到 backup/theme-${ts}/`);
+        const ts = new Date().toLocaleString("sv-SE").replace(/[-: ]/g, "").slice(0, 15);
+        const bak = path.join(PROJECT_ROOT, "backup", "theme-" + ts);
+        try {
+            fs.cpSync(TARGET, bak, { recursive: true });
+            log("INFO", "装主题", "旧版本已备份到 backup/theme-" + ts + "/");
+        } catch (e) {
+            fs.rmSync(stagingDir, { recursive: true, force: true });
+            fatal("备份旧主题失败：" + e.message, "旧主题未改动。", "确认 backup 目录可写后重试。");
+        }
         fs.rmSync(TARGET, { recursive: true, force: true });
     }
 
-    fs.mkdirSync(TARGET, { recursive: true });
-    for (const b of wanted) {
-        const src = path.join(WORK, b.path);
-        const dest = path.join(TARGET, b.path);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(src, dest);
-    }
+    fs.renameSync(stagingDir, TARGET);
+    try { fs.rmSync(WORK, { recursive: true, force: true }); } catch (e) {}
 
-    // 装完逐文件核对
-    let checked = 0;
-    for (const b of wanted) {
-        const dest = path.join(TARGET, b.path);
-        if (!fs.existsSync(dest) || fs.statSync(dest).size !== b.size) {
-            fatal(`${b.path} 安装后校验失败`, "主题目录已写入但内容不完整，建议删除重装。", "把这条发给 AI。");
-        }
-        checked++;
-    }
-
-    log("INFO", "装主题", `安装完成并逐文件校验通过：${checked} 个文件`);
+    log("INFO", "装主题", "安装完成：" + wanted.length + " 个文件 -> plugins/" + SLUG);
     console.log("\n========================================");
-    console.log("琉璃主题已安装到 plugins\\liuli-dsh-theme");
+    console.log("琉璃主题已安装到 plugins\\" + SLUG);
     console.log("");
     console.log("请完全退出 QQ 后重新启动（插件只在启动时加载）");
-    console.log("然后在 设置 → LiteLoaderQQNT → 主题 里应能看到「琉璃」");
+    console.log("然后在 设置 → LiteLoaderQQNT → 扩展 里应能看到「琉璃」");
     console.log("========================================\n");
 }
 
-main().catch(e => fatal(`未预期错误：${e.message}`, "主题可能未完整安装。", "把这条发给 AI。"));
+main().catch((e) => {
+    fatal("未预期的错误：" + (e && e.message),
+        "主题可能未完整安装，请检查 plugins 目录。",
+        "把这条信息发给维护者：logs/app.log 最后 20 行。");
+});

@@ -78,9 +78,19 @@ async function initPluginList(view) {
     input_file.type = "file";
     input_file.accept = ".zip,.json";
     input_file.addEventListener("change", async () => {
-        const filepath = input_file.files?.[0]?.path;
-        const is_install = await LiteLoader.api.plugin.install(filepath);
-        alert(is_install ? "插件安装成功" : "无法安装无效插件");
+        const file = input_file.files?.[0];
+        if (!file) return;
+        // File.path 在 Electron 32 起已被移除，改由 preload 用 webUtils 取真实路径。
+        // 返回 null 表示当前 preload 版本太旧或路径不可读，需要明确告知用户。
+        let is_install = null;
+        if (typeof LiteLoader.api.plugin.installFile === "function") {
+            is_install = await LiteLoader.api.plugin.installFile(file);
+        }
+        if (is_install === null) {
+            alert("无法读取所选文件的位置。\n\n你的文件没有被修改。\n\n如果这个提示反复出现，说明加载器版本与当前 QQ 不匹配，请更新 LiteLoaderQQNT。");
+        } else {
+            alert(is_install ? "插件安装成功，重启 QQ 后生效" : "无法安装无效插件。\n\n· 请确认选的是 .zip 压缩包，或插件目录内的 manifest.json\n· 你的文件没有被修改");
+        }
         input_file.value = null;
     });
     plugin_install_button.addEventListener("click", () => input_file.click());

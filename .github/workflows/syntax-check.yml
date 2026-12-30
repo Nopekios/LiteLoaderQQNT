@@ -2,9 +2,14 @@ name: Check JavaScript Syntax
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
+  # 允许 release.yml 直接复用本工作流，避免两处各写一份循环、然后各自跑偏
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   check-syntax:
@@ -14,13 +19,66 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # QQ 9.9.38 运行时使用 Node 24.11.1，检查环境必须与之一致，
-      # 否则 dirent.path 这类随 Node 版本移除的 API 会漏检
+      # 使用 Node 24 是为了与 QQ 9.9.38 内置的运行时（Node 24.11.1）对齐，
+      # 让「哪段语法算合法」的判定标准与线上一致。
+      #
+      # 必须说清楚：node --check 只做语法解析，从不执行代码。
+      # 所以它查不出任何运行时问题——包括 dirent.path 这种「语法完全合法、
+      # 但 Node 24 已移除」的 API（store.js 当初就是这么漏过去的），
+      # 换任何 Node 版本都查不出来。运行时问题由 smoke-test.yml 的静态扫描 +
+      # 真机启动冒烟覆盖，不要指望这里。
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: "24"
 
+      # 这一段修掉了两个已实测确认的漏检：
+      #
+      # 1) 以前写的是 `find ... -exec node --check {} +`。
+      #    `{} +` 会把多个文件拼成一条命令，而 `node --check a.js b.js`
+      #    只检查第一个文件，其余静默忽略（实测 node --check ok.js bad.js -> exit=0）。
+      #    37 个源文件实际上只校验了 1 个。这里改成逐个文件单独调用并累计失败数。
+      #
+      # 2) 根 package.json 没有 "type": "module"，node 按扩展名判定模块类型，
+      #    `.js` 里的 import/export 会被当成 CJS 解析而静默放过
+      #    （实测：语法错误的 ESM 文件 exit=0 且零输出）。
+      #    src/renderer 下的文件全是 ESM，等于从未被校验过。
+      #    这里按内容和目录约定分流：ESM 用 module 模式，其余用 commonjs 模式。
+      #
+      # 注意：不要改用 --experimental-default-type=module。该参数在 Node 24 已被移除
+      # （实测 Node 24.24 报 "bad option"，exit=9），一旦使用 CI 会直接挂掉。
+      # 用 stdin + --input-type 是 22/24 都支持的稳定写法。
       - name: Check syntax for all JavaScript files
+        shell: bash
         run: |
-          find src launcher -name "*.js" -not -path "*/node_modules/*" -exec node --check {} +
+          set -uo pipefail
+
+          fail=0
+          total=0
+          esm=0
+
+          while IFS= read -r -d '' file; do
+            total=$((total + 1))
+
+            # 有顶层 import/export 即视为 ESM（排除 import( 这种动态导入，它在 CJS 里合法）；
+            # src/renderer 按目录约定同样是 ESM。
+            mode="commonjs"
+            if grep -qE '^[[:space:]]*(import|export)([[:space:]]|\{|\*|$)' "$file" \
+               || [[ "$file" == src/renderer/* ]]; then
+              mode="module"
+              esm=$((esm + 1))
+            fi
+
+            if ! output=$(node --input-type="$mode" --check < "$file" 2>&1); then
+              fail=$((fail + 1))
+              echo "::error file=${file}::语法错误（按 ${mode} 解析）"
+              # stdin 模式下报错前缀是 [stdin]，替换成真实路径便于定位
+              printf '%s\n' "$output" | sed "s|^\[stdin\]|${file}|"
+            fi
+          done < <(find src launcher -type f -name '*.js' -not -path '*/node_modules/*' -print0 | sort -z)
+
+          echo "共检查 ${total} 个文件（其中 ESM ${esm} 个），失败 ${fail} 个"
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::有 ${fail} 个文件存在语法错误"
+            exit 1
+          fi

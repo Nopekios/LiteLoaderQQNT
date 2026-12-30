@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Telegram 群聊
-    url: https://t.me/LiteLoaderQQNT
-    about: 闲聊群不解决 Issue, 进群前请先阅读群简介, 进群后请阅读当前所有置顶消息.
+  - name: 上游 LiteLoaderQQNT 文档
+    url: https://liteloaderqqnt.github.io/docs/introduction.html
+    about: 插件开发的接口文档（上游已归档，内容仍具参考价值）
+  - name: 插件列表
+    url: https://github.com/LiteLoaderQQNT/Plugin-List/blob/v4/plugins.json
+    about: 社区已知插件的 JSON 索引（上游维护，可能停止更新）

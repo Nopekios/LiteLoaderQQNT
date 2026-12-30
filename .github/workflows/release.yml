@@ -7,75 +7,302 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（如 v1.4.1-fix.1）"
+        description: "已存在的 tag（如 v1.4.1-fix.4），必须已推送到 main"
         required: true
+        type: string
+      prerelease:
+        description: "强制标记为预发布（不占用 latest）；留空则按 tag 名自动判断"
+        required: false
+        type: boolean
+        default: false
 
+# 发布需要写 Release 与上传附件
 permissions:
   contents: write
 
+concurrency:
+  # 同一 tag 串行发布：cancel-in-progress 设为 false，
+  # 因为发布一旦开始就不该被半途取消，否则可能留下只有一个附件的不完整 Release。
+  # 用 ref_name 覆盖两种触发方式：tag push 时就是 tag 名，
+  # workflow_dispatch 时是分支名（此时 job 内会再校验 tag）。
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # 先跑语法门禁，任何一处失败都不允许发版。
+  # 复用 syntax-check.yml，避免发布流程和 PR 流程各写一份、然后慢慢跑偏。
+  syntax:
+    uses: ./.github/workflows/syntax-check.yml
+
   release:
+    needs: syntax
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 需要完整历史：workflow_dispatch 时要校验 tag 是否已存在且指向 main
+          fetch-depth: 0
 
+      # 必须放在 Validate 之前：下面的版本一致性校验要用 node 读 package.json。
+      # 不要依赖 runner 预装的 node 版本，显式固定为与 QQ 内置运行时一致的 24。
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
+
+      # 发布上下文校验：分支、tag 存在性、tag 与 package.json 版本的一致性。
+      # 这些都是「发出去就收不回来」的错误，必须在上传前拦住。
+      - name: Validate release context
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+
+          TAG="${INPUT_VERSION:-$REF_NAME}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+          # 1) 手工触发必须基于 main，否则可以从任意分支发出版本
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$REF_NAME" != "main" ]; then
+              echo "::error::只能从 main 分支触发发布，当前为 $REF_NAME"
+              exit 1
+            fi
+            # 2) tag 必须已存在：否则会发出一个没有对应源码快照的版本
+            if ! git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null; then
+              echo "::error::tag $TAG 不存在，请先创建并推送 tag"
+              exit 1
+            fi
+            # 3) tag 必须在 main 的历史上，防止从别的分支打 tag 再触发。
+            #    此时 HEAD 就是 main 的最新提交（上面已确认 REF_NAME=main），
+            #    所以直接对 HEAD 判断即可，不依赖 origin/main 这个远程跟踪引用是否存在。
+            if ! git merge-base --is-ancestor "refs/tags/$TAG" HEAD; then
+              echo "::error::tag $TAG 不在 main 的历史上，请从 main 打 tag"
+              exit 1
+            fi
+          fi
+
+          # 4) tag 与 package.json 的 version 必须一致（宽松前缀匹配）。
+          #    fork 的版本策略是 1.4.1 -> v1.4.1-fix.3，所以只要求
+          #    tag 以 "v<package.json version>" 开头，允许后面接 -fix.N / -beta.N 等后缀。
+          #    不写成等号，否则以后每次修复版发布都会被卡住。
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          case "$TAG" in
+            "v${PKG_VERSION}" | "v${PKG_VERSION}"-*)
+              echo "版本校验通过：tag=$TAG，package.json=$PKG_VERSION"
+              ;;
+            *)
+              echo "::error::tag $TAG 与 package.json 的 version $PKG_VERSION 不匹配（应以 v$PKG_VERSION 开头）"
+              exit 1
+              ;;
+          esac
+
+      # 判定是否预发布：v1.4.1-fix.3 / -beta / -rc 这类修复版与测试版
+      # 不应该占用 latest（否则用户点进仓库拿到的是修复版而不是稳定版）。
+      - name: Determine prerelease flag
+        id: pre
+        shell: bash
+        env:
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "手工指定为预发布"
+          elif [[ "$RELEASE_TAG" =~ -(fix|beta|alpha|rc|pre) ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "tag 含预发布标记，自动标记为预发布：$RELEASE_TAG"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "按正式版发布：$RELEASE_TAG"
+          fi
 
       - name: Install launcher dependencies
         run: npm ci
         working-directory: launcher
 
-      - name: Verify launcher scripts
+      # 发行包必须自带依赖，否则用户解压后根本跑不起来。
+      # 放在打包之前校验，失败时不会产生半成品包。
+      - name: Verify bundled launcher dependencies
+        shell: bash
         run: |
-          for f in launcher/*.js; do
-            node --check "$f"
-          done
-          echo "所有 launcher 脚本语法检查通过"
-
-      - name: Verify src syntax
-        run: |
-          find src -name "*.js" -exec node --check {} +
-          echo "所有 src 文件语法检查通过"
+          set -euo pipefail
+          if [ ! -d launcher/node_modules/@electron/asar ]; then
+            echo "::error::缺少 @electron/asar，发行包将无法运行"
+            exit 1
+          fi
+          echo "已确认 launcher/node_modules/@electron/asar 存在"
 
       - name: Build release package
+        shell: bash
         run: |
-          PKG="LiteLoaderQQNT-${{ github.event.inputs.version || github.ref_name }}"
-          mkdir -p "dist/$PKG"
-          cp -r src "dist/$PKG/"
-          cp -r launcher "dist/$PKG/"
-          cp package.json LICENSE manifest.schema.json README.md "dist/$PKG/"
-          # @electron/asar 为纯 JS 且体积小，打包进发行版避免用户手动 npm install
-          test -d "dist/$PKG/launcher/node_modules/@electron/asar" || { echo "缺少 asar 依赖"; exit 1; }
-          echo "已包含 launcher/node_modules"
+          set -euo pipefail
+
+          PKG="LiteLoaderQQNT-${RELEASE_TAG}"
+          mkdir -p "dist/${PKG}"
+
+          cp -r src "dist/${PKG}/"
+          cp -r launcher "dist/${PKG}/"
+          cp package.json LICENSE manifest.schema.json README.md "dist/${PKG}/"
+
+          # CHANGELOG 是这次新增的，存在才复制，避免因缺文件导致发版失败
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "dist/${PKG}/" || true
+
+          # 清理不应进入发行包的开发残留
+          rm -f "dist/${PKG}/launcher/package-lock.json"
+
           cd dist
-          zip -qr "$PKG.zip" "$PKG"
-          echo "打包完成：$PKG.zip"
-          ls -lh "$PKG.zip"
-          du -sh "$PKG/launcher/node_modules"
+
+          # 关键：必须用 -UN=UTF8。
+          #
+          # 不加这个参数时，zip 走的是 `setlocale(LC_CTYPE, "en_US.UTF-8")` 这条路
+          # （见 zip 3.0 源码 zip.c 的 using_utf8 判定）。GitHub runner 上若没有
+          # 生成 en_US.UTF-8 这个 locale，setlocale 返回 NULL，using_utf8 就是 0，
+          # 于是 zip 不设 GPBF bit 11，中文名只落到 0x7075 扩展字段里。
+          # Windows 资源管理器只认 bit 11，读不到扩展字段，解压后文件名就是乱码。
+          #
+          # -UN=UTF8 直接置 utf8_force=1，强制给非 ASCII 文件名设上 bit 11
+          # （UTF-8 直接写入标准文件名域），不依赖宿主机的 locale 配置。
+          zip -qr -UN=UTF8 "${PKG}.zip" "${PKG}"
+
+          echo "打包完成："
+          ls -lh "${PKG}.zip"
+
+          # 打包后必须验证文件名真的完整存进了 zip。
+          # 只检查 zip 的退出码没有意义——乱码的文件名同样是「成功」写入的。
+          #
+          # 用 Python 的 zipfile 直接读二进制头，比 `unzip -l | grep` 可靠：
+          # unzip 自己也会受 locale 影响，可能把名字显示成问号或转义形式。
+          # 这里检查两件事：
+          #   1) 每个非 ASCII 文件名都设置了 GPBF bit 11（0x800），Windows 才会按 UTF-8 解码
+          #   2) 文件名能按 UTF-8 正确解码出预期的中文，没被截断或替换
+          echo "--- 校验 zip 内文件名的 UTF-8 标记 ---"
+          PKG_ZIP="${PKG}.zip" PKG_DIR="${PKG}" python3 - <<'PY'
+          import os
+          import sys
+          import zipfile
+
+          zip_path = os.environ["PKG_ZIP"]
+          # 解包后的实际目录，用来判断某个 .bat 是否本来就在发行包里
+          pkg_dir = os.path.join(os.environ["PKG_DIR"], "launcher")
+          # 期望存在的中文文件名（仓库当前可能已改为英文名，故不存在时跳过）
+          expected_cjk = {"安装.bat", "安装主题.bat", "还原.bat"}
+          # 当前仓库实际使用的英文名
+          expected_ascii = {"install.bat", "restore.bat", "install-theme.bat"}
+
+          seen = set()
+          problems = []
+
+          with zipfile.ZipFile(zip_path) as z:
+              for info in z.infolist():
+                  name = info.filename
+                  is_utf8_flag = bool(info.flag_bits & 0x800)
+                  is_ascii = all(ord(c) < 128 for c in name)
+
+                  # 非 ASCII 名字必须带 UTF-8 标记，否则 Windows 解压乱码
+                  if not is_ascii and not is_utf8_flag:
+                      problems.append(f"{name}: 含非 ASCII 字符但未设置 UTF-8 标记(bit 11)")
+                  # 文件名若被错误编码，python 解出来会出现替换字符
+                  if "\ufffd" in name:
+                      problems.append(f"{name}: 文件名含替换字符，编码已损坏")
+
+                  seen.add(os.path.basename(name))
+
+          for name in sorted(expected_cjk | expected_ascii):
+              if name in seen:
+                  print(f"OK  {name}")
+              elif os.path.exists(os.path.join(pkg_dir, name)):
+                  # 源目录里有、zip 里却没有，说明打包漏了
+                  problems.append(f"{name}: 在 zip 中缺失")
+              else:
+                  print(f"--  跳过（发行包中无此文件）：{name}")
+
+          if problems:
+              for p in problems:
+                  print(f"::error::{p}")
+              sys.exit(1)
+          print("zip 文件名编码校验通过")
+          PY
+
+          # 校验 zip 里的 .bat 仍然是 CRLF：
+          # .gitattributes 保证仓库内是 CRLF，但打包环节有可能被工具改写。
+          # cmd.exe 拿到 LF 换行的 .bat 会把整段脚本当成一行执行。
+          # 这里不写死文件名，直接遍历源目录里所有 .bat，中文名/英文名都能覆盖。
+          #
+          # 用 tr -cd '\r' | wc -c 数原始字节，而不是 grep $'\r'：
+          # grep 在部分平台会按文本模式读入并把 CR 当行尾吃掉，导致永远匹配不到。
+          echo "--- 校验 .bat 换行符 ---"
+          BAT_COUNT=0
+          while IFS= read -r -d '' bat; do
+            rel="${bat#"${PKG}/"}"
+            BAT_COUNT=$((BAT_COUNT + 1))
+
+            cr_count=$(unzip -p "${PKG}.zip" "$rel" | tr -cd '\r' | wc -c)
+            lf_count=$(unzip -p "${PKG}.zip" "$rel" | tr -cd '\n' | wc -c)
+
+            if [ "$cr_count" -eq "$lf_count" ] && [ "$cr_count" -gt 0 ]; then
+              echo "OK  CRLF 保留：${rel}（CR=${cr_count} LF=${lf_count}）"
+            else
+              echo "::error file=${rel}::在 zip 内不是 CRLF 换行（CR=${cr_count} LF=${lf_count}），cmd.exe 将无法正确执行"
+              exit 1
+            fi
+          done < <(find "${PKG}/launcher" -maxdepth 1 -type f -name '*.bat' -print0)
+
+          if [ "$BAT_COUNT" -eq 0 ]; then
+            echo "::error::发行包里没有任何 .bat 安装脚本"
+            exit 1
+          fi
+          echo "共校验 ${BAT_COUNT} 个批处理文件"
+
+          # 生成 SHA256 校验和，和 zip 一起上传。
+          # 文件名用 SHA256SUMS.txt：既能 `sha256sum -c SHA256SUMS.txt`，
+          # 也是绝大多数用户/脚本默认会找的命名。
+          ( cd dist && sha256sum "$(basename "${PKG}.zip")" > SHA256SUMS.txt )
+          echo "SHA256SUMS.txt 内容："
+          cat dist/SHA256SUMS.txt
 
       - name: Upload release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
-          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          tag_name: ${{ env.RELEASE_TAG }}
+          # 预发布不占用 latest，避免修复版被推到「最新版本」位置
+          prerelease: ${{ steps.pre.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
             ## 安装
 
             1. 下载并解压本压缩包到任意位置
-            2. 完全退出 QQ
-            3. 双击 `launcher\安装.bat`
+            2. 完全退出 QQ（托盘图标右键 → 退出）
+            3. 双击 `launcher\install.bat`
             4. 启动 QQ，在 设置 → LiteLoaderQQNT 确认
 
-            卸载：完全退出 QQ 后双击 `launcher\还原.bat`
+            卸载：完全退出 QQ 后双击 `launcher\restore.bat`
+
+            出问题先跑 `node launcher\doctor.js`，把输出贴到 Issue。
+
+            ## 兼容性
+
+            在 QQ 9.9.38-55812（Windows）上验证。
+            QQ 其他 build 请先运行自检脚本确认 fuse 状态。
 
             ## 原理
 
             采用影子 ASAR 方案，不修改 `QQNT.dll`，不修改 `application.json` 中签名的任何文件。
-
             详见 README 的「原理」章节。
+
+            ## 校验
+
+            下载后可用附带的 `SHA256SUMS.txt` 核对压缩包完整性（先解压或与 zip 同目录）：
+
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            Windows 下可用：`certutil -hashfile LiteLoaderQQNT-*.zip SHA256`
