@@ -48,12 +48,15 @@ jobs:
           mkdir -p "dist/$PKG"
           cp -r src "dist/$PKG/"
           cp -r launcher "dist/$PKG/"
-          rm -rf "dist/$PKG/launcher/node_modules"
           cp package.json LICENSE manifest.schema.json README.md "dist/$PKG/"
+          # @electron/asar 为纯 JS 且体积小，打包进发行版避免用户手动 npm install
+          test -d "dist/$PKG/launcher/node_modules/@electron/asar" || { echo "缺少 asar 依赖"; exit 1; }
+          echo "已包含 launcher/node_modules"
           cd dist
-          zip -r "$PKG.zip" "$PKG"
+          zip -qr "$PKG.zip" "$PKG"
           echo "打包完成：$PKG.zip"
           ls -lh "$PKG.zip"
+          du -sh "$PKG/launcher/node_modules"
 
       - name: Upload release
         uses: softprops/action-gh-release@v2
