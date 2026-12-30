@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（如 v1.4.1-fix.1）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install launcher dependencies
+        run: npm ci
+        working-directory: launcher
+
+      - name: Verify launcher scripts
+        run: |
+          for f in launcher/*.js; do
+            node --check "$f"
+          done
+          echo "所有 launcher 脚本语法检查通过"
+
+      - name: Verify src syntax
+        run: |
+          find src -name "*.js" -exec node --check {} +
+          echo "所有 src 文件语法检查通过"
+
+      - name: Build release package
+        run: |
+          PKG="LiteLoaderQQNT-${{ github.event.inputs.version || github.ref_name }}"
+          mkdir -p "dist/$PKG"
+          cp -r src "dist/$PKG/"
+          cp -r launcher "dist/$PKG/"
+          rm -rf "dist/$PKG/launcher/node_modules"
+          cp package.json LICENSE manifest.schema.json README.md "dist/$PKG/"
+          cd dist
+          zip -r "$PKG.zip" "$PKG"
+          echo "打包完成：$PKG.zip"
+          ls -lh "$PKG.zip"
+
+      - name: Upload release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## 安装
+
+            1. 下载并解压本压缩包到任意位置
+            2. 完全退出 QQ
+            3. 双击 `launcher\安装.bat`
+            4. 启动 QQ，在 设置 → LiteLoaderQQNT 确认
+
+            卸载：完全退出 QQ 后双击 `launcher\还原.bat`
+
+            ## 原理
+
+            采用影子 ASAR 方案，不修改 `QQNT.dll`，不修改 `application.json` 中签名的任何文件。
+
+            详见 README 的「原理」章节。

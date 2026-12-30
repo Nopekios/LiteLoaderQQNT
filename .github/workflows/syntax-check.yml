@@ -14,11 +14,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # QQ 9.9.38 运行时使用 Node 24.11.1，检查环境必须与之一致，
+      # 否则 dirent.path 这类随 Node 版本移除的 API 会漏检
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Check syntax for all JavaScript files
         run: |
-          find src -name "*.js" -exec node -c {} +
+          find src launcher -name "*.js" -not -path "*/node_modules/*" -exec node --check {} +
