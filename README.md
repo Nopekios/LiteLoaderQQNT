@@ -1,12 +1,16 @@
 # LiteLoaderQQNT
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![GitHub release](https://img.shields.io/github/v/release/LiteLoaderQQNT/LiteLoaderQQNT?logo=github)](https://github.com/LiteLoaderQQNT/LiteLoaderQQNT/releases)
 [![Follow on Telegram](https://img.shields.io/badge/Follow-Telegram-blue?logo=telegram)](https://t.me/LiteLoaderQQNT)
 
 > 轻量 · 简洁 · 开源 · 福瑞
 
 LiteLoaderQQNT 是 QQNT 的插件加载器，一般在 QQNT 的环境内简称为 LiteLoader。它可以让你自由地为 QQNT 添加各种插件，实现美化主题、增加功能等各种功能。详情查看 LiteLoaderQQNT 官网：<https://liteloaderqqnt.github.io>。
+
+> [!IMPORTANT]
+> **本仓库是社区维护的 fork。**
+> 上游 `LiteLoaderQQNT/LiteLoaderQQNT` 已于 2026-05-17 归档（只读），不再接受更新。
+> 本 fork 接手适配新版 QQ，当前已在 **QQ 9.9.38-55812（Windows）** 上完成实测。
 
 > [!CAUTION]
 > QQ 安全中心可能会将 LiteLoaderQQNT 当作“非法外挂工具”并下线您的设备，还有可能封禁您的账号。**请谨慎使用 LiteLoaderQQNT。**
@@ -14,47 +18,72 @@ LiteLoaderQQNT 是 QQNT 的插件加载器，一般在 QQNT 的环境内简称�
 ## 安装
 
 > [!NOTE]
-> 此版本的 LiteLoaderQQNT 需搭配频道内未公开的 `dbghelp.dll` 方可使用。
-> 或使用 https://github.com/LiteLoaderQQNT/QQNTFileVerifyPatch/releases/tag/Patcher_v1.0.4 修补 QQNT.dll 文件
+> **安装方式已随 QQ 的签名校验机制变更。**
+> 旧版 README 的“修改 `resources\app\package.json` 的 `main`”方案在 QQ 9.9.38 上会**直接触发“文件已损坏，请重新安装 QQ”**，已废弃。
+> 当前版本改用 **影子 ASAR** 方案，无需修改任何被签名的文件（详见下节原理说明）。
+
+### 原理：为什么改用影子 ASAR
+
+QQ 9.9.38 会对 `resources\app\` 下的四个文件做数字签名校验（记录在 `application.json`）：
+
+```
+application.asar     wrapper.node     major.node     package.json
+```
+
+只要改动其中任何一个，QQ 启动时就会拒绝运行。因此本项目**完全不碰这些文件**，改为利用 Electron 自身的入口查找顺序：
+
+1. `app.asar`
+2. `app`
+3. `default_app.asar`
+
+我们在 `resources\` 下**新增**一个 `app.asar`。Electron 会优先加载它，从而领先于 `resources\app\package.json` 生效，绕开签名校验。
+
+这个方案能成立，前提是 QQ 的两个 Electron fuse 处于如下状态（已从 `QQ.exe` 二进制实测确认）：
+
+| fuse | 状态 | 含义 |
+|---|---|---|
+| `OnlyLoadAppFromAsar` | 禁用 | 允许 `app.asar` 优先于 `app` 目录 |
+| `EmbeddedAsarIntegrityValidation` | 禁用 | 不校验 asar 内容 |
+
+### 装载流程
+
+影子 `app.asar` 内只有一个入口脚本，按以下顺序执行：
+
+1. **安装路径映射钩子**。QQ 的启动器按标准 Electron 布局推算路径，会得到 `resources\app.asar\application\X`，而真实文件在 `resources\app\application.asar\X`。钩子通过 `Module._resolveFilename` 做两级映射修正：
+   ```
+   resources\app.asar\application\X  →  resources\app\application.asar\X
+   resources\app.asar\X              →  resources\app\X
+   ```
+2. **加载 LiteLoader 本体**，由它安装 hook、扫描并载入插件。
+3. LiteLoader 内部再加载 QQ 原启动器 `application.asar/app_launcher/index.js`，QQ 界面正常启动。
+4. 若 LiteLoader 加载失败，入口会**兜底直接加载 QQ 原启动器**，保证 QQ 至少能启动。
 
 ### 下载 LiteLoaderQQNT 本体
 
-你需要先下载 LiteLoaderQQNT 到任意位置，以下有两种方式：
-
-- Release （稳定版）：前往 [Release](https://github.com/LiteLoaderQQNT/LiteLoaderQQNT/releases) 页，下载 `LiteLoaderQQNT.zip` 文件解压到任意位置。
-- Clone （最新提交）：使用 Git 工具将 LiteLoaderQQNT 仓库 Clone 到本地任意位置。
+- Release（稳定版）：前往 [Release](../../releases) 页下载解压到任意位置。
+- Clone（最新提交）：
 
     ```bash
-    git clone --depth 1 https://github.com/LiteLoaderQQNT/LiteLoaderQQNT.git
+    git clone --depth 1 <本仓库地址>
     ```
 
-### 在 Windows 上绕过 QQNT 文件校验
+### 执行安装
 
-请根据你的操作系统架构在 [Telegram 群](https://t.me/LiteLoaderQQNT)内下载 `dbghelp_*.dll` 文件，将其重命名为 `dbghelp.dll` 后放入 `QQ.exe` 同级目录下。
+仓库内提供了带备份与逐文件校验的安装脚本：
+
+```bat
+:: 生成并放置影子 app.asar，接管 QQ 启动入口
+launcher\安装.bat
+
+:: 如需卸载：完全退出 QQ 后运行，删除影子 app.asar，QQ 恢复原版
+launcher\还原影子.bat
+```
 
 > [!NOTE]
-> 加群前请先查看群简介。
-> 加群时请查看验证机器人 [NeoAuthBot](https://t.me/NeoAuthBot) 的消息
+> 安装脚本会先备份 QQ 的原始启动配置到 `backup\<时间戳>\`，并在写入后回读校验。
+> 全程不修改 `QQNT.dll`，不修改 `application.json` 中签名的任何文件。
 
-### 修改文件以安装
-1. 转到 QQNT 安装目录。以 `9.9.21-38711` 为例，路径为 `QQNT\versions\9.9.21-38711（取决于你的版本）\resources\app`
-
-2. 创建 `app_launcher`目录。
-
-3. 在该目录内创建 `LiteLoader.js` 文件（文件名可随意设定， 需保留拓展名 `.js`），并写入以下内容：
-
-    ```javascript
-    require(String.raw`修改为 LiteLoaderQQNT 本体的绝对路径，保留反引号`)
-    ```
-
-4. 修改 `app\package.json` 文件，将 `main` 后值改为 `./app_launcher/LiteLoader.js`，其中 `LiteLoader` 即为你创建的文件名。
-
-   ```diff
-   -   "main": "./application.asar/app_launcher/index.js",
-   +   "main": "./app_launcher/LiteLoader.js",
-   ```
-
-### 更改插件数据目录 （可选）
+### 更改插件数据目录（可选）
 
 支持设置 `LITELOADERQQNT_PROFILE` 环境变量指定 `data` `plugins` 存储位置，即可不在本体目录进行读写操作。当本体目录无写权限时（如 MacOS 与 Linux 平台 QQNT，以及类似于 flatpak 打包的 QQNT），请设定该变量到当前用户具有可读写权限的位置。
 
@@ -62,12 +91,38 @@ LiteLoaderQQNT 是 QQNT 的插件加载器，一般在 QQNT 的环境内简称�
 
 ### 检查是否安装成功
 
-按照上述教程完成安装后，有两种方法检查 LiteLoaderQQNT 是否成功安装：
+- 运行 QQNT 并打开设置，查看左侧列表是否出现 `LiteLoaderQQNT` 选项
+- 点开后能看到版本号（LiteLoader / QQNT / Electron / Chromium / Node.js）
+- 进入「扩展」或「主题」分类，应能看到已安装的插件
 
-- 运行 QQNT 并打开设置，查看左侧列表是否出现 LiteLoaderQQNT 选项
-- 使用终端运行 QQNT 查看是否有 LiteLoaderQQNT 相关内容输出显示
+如果以上都正常，即安装成功。
 
-如果有显示，即安装成功，玩的开心！
+## 兼容性
+
+### 已实测环境
+
+| 组件 | 版本 |
+|---|---|
+| QQNT | 9.9.38-55812（Windows） |
+| Electron | 40.0.0 |
+| Chromium | 144.0.7559.60 |
+| Node.js | 24.11.1 |
+| LiteLoader | 1.4.1 |
+
+### Node 24 适配说明
+
+QQ 9.9.38 的运行时已升级到 **Node 24**。Node 21.0 起废弃、Node 24 移除的 `Dirent.path` 会让上游原版的插件扫描直接抛错：
+
+```
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined
+    at store.js:104
+```
+
+本 fork 已修复：改用已知的父目录变量替代 `dirent.path`。
+
+> [!WARNING]
+> 这个 bug 具有**潜伏性**。当 `plugins` 目录为空时，`readdirSync().map()` 不会执行，问题不会暴露；一旦安装第一个插件，LiteLoader 就会静默走兜底、插件列表恒为 `0 个`。
+> 因此验证插件系统是否正常，**必须实际安装至少一个插件**。
 
 ## 插件
 
