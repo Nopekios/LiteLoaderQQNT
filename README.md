@@ -60,7 +60,7 @@ application.asar     wrapper.node     major.node     package.json
 
 ### 下载 LiteLoaderQQNT 本体
 
-- Release（稳定版）：前往 [Release](../../releases) 页下载解压到任意位置。
+- Release（推荐）：前往 [Release](../../releases) 页下载 `LiteLoaderQQNT-*.zip`，解压到任意位置。
 - Clone（最新提交）：
 
     ```bash
@@ -69,19 +69,53 @@ application.asar     wrapper.node     major.node     package.json
 
 ### 执行安装
 
-仓库内提供了带备份与逐文件校验的安装脚本：
+> [!IMPORTANT]
+> 安装脚本需要 **Node.js**（用于生成影子 asar 包）。
+> 从 [nodejs.org](https://nodejs.org) 安装 LTS 版本即可；若系统已有 `node` 命令则无需额外操作。
+> 脚本会自动在 `PATH`、`Program Files\nodejs`、`%LOCALAPPDATA%\Programs\nodejs` 中查找。
+
+**第一步：完全退出 QQ**（托盘图标右键 → 退出，不是点窗口的 ×）
+
+**第二步：安装依赖**（仅首次需要）
 
 ```bat
-:: 生成并放置影子 app.asar，接管 QQ 启动入口
-launcher\安装.bat
+cd launcher
+npm install
+```
 
-:: 如需卸载：完全退出 QQ 后运行，删除影子 app.asar，QQ 恢复原版
-launcher\还原影子.bat
+**第三步：双击运行安装脚本**
+
+```bat
+launcher\安装.bat
+```
+
+脚本会自动完成：
+
+1. 从注册表与常见路径**探测 QQ 安装位置**（无需手填，适配任意版本号）
+2. 确认 QQ 已退出（运行中会拒绝安装）
+3. 生成影子 `app.asar` 并放入 `resources\`
+4. 回读校验，确认包内容完整
+
+安装完成后启动 QQ，在 设置 → LiteLoaderQQNT 确认。
+
+### 卸载
+
+```bat
+launcher\还原.bat
 ```
 
 > [!NOTE]
-> 安装脚本会先备份 QQ 的原始启动配置到 `backup\<时间戳>\`，并在写入后回读校验。
+> 还原脚本只删除自己生成的那个 `app.asar`（通过包内标记校验），不会误删其他文件。
+> 删除前会把副本存入 `backup\<时间戳>-shadow-removed\`。
 > 全程不修改 `QQNT.dll`，不修改 `application.json` 中签名的任何文件。
+
+### 安装主题 / 插件
+
+```bat
+launcher\安装主题.bat
+```
+
+或手动把插件目录放入 `plugins\`。
 
 ### 更改插件数据目录（可选）
 
