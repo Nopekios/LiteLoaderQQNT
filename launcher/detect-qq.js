@@ -95,3 +95,19 @@ function detectOrThrow() {
 }
 
 module.exports = { detect, detectOrThrow, candidateRoots };
+
+// 直接运行时作为诊断工具：打印探测到的位置
+if (require.main === module) {
+    const found = detect();
+    if (found) {
+        console.log("已找到 QQ：");
+        console.log("  安装根目录：" + found.root);
+        console.log("  版本号：" + found.version);
+        console.log("  resources：" + found.resources);
+    } else {
+        console.log("未找到 QQ 安装目录。");
+        console.log("已尝试以下位置：");
+        candidateRoots().forEach(r => console.log("  " + r));
+        process.exitCode = 1;
+    }
+}
