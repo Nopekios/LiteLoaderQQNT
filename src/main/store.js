@@ -91,7 +91,9 @@ exports.getPluginConfig = (slug, config) => {
             return Object.assign({}, config, JSON.parse(content));
         }
         else {
-            exports.setConfig(slug, config);
+            // 首次读取时落盘默认配置。这里曾误写为不存在的 exports.setConfig，
+            // TypeError 被外层空 catch 吞掉，导致默认配置永远不会生成。
+            exports.setPluginConfig(slug, config);
             return Object.assign({}, config, {});
         }
     }
@@ -100,11 +102,21 @@ exports.getPluginConfig = (slug, config) => {
 
 exports.scanPluginDirectory = () => {
     fs.mkdirSync(LiteLoader.path.plugins, { recursive: true });
-    return fs.readdirSync(LiteLoader.path.plugins, { withFileTypes: true })
-        .map(dirent => path.join(LiteLoader.path.plugins, dirent.name, "manifest.json"))
-        .filter(manifest => fs.existsSync(manifest))
-        .map(manifest => ({
-            path: path.dirname(manifest),
-            manifest: JSON.parse(fs.readFileSync(manifest, "utf-8"))
-        }));
+    const plugins = [];
+    for (const dirent of fs.readdirSync(LiteLoader.path.plugins, { withFileTypes: true })) {
+        const manifest_path = path.join(LiteLoader.path.plugins, dirent.name, "manifest.json");
+        if (!fs.existsSync(manifest_path)) continue;
+        // 单个插件的 manifest 损坏不能让整次扫描失败，
+        // 否则一个坏插件就会让所有插件一起消失。
+        try {
+            plugins.push({
+                path: path.dirname(manifest_path),
+                manifest: JSON.parse(fs.readFileSync(manifest_path, "utf-8"))
+            });
+        }
+        catch (error) {
+            console.error(`[Store] 跳过无效的插件清单 ${manifest_path}:`, error?.message ?? error);
+        }
+    }
+    return plugins;
 }

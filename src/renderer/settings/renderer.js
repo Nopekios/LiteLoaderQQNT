@@ -211,18 +211,10 @@ async function initPath(view) {
 
 
 async function initAbout(view) {
-    let visible = true;
+    // 关于页只展示静态信息。原先这里每 10 秒向 v1.hitokoto.cn 请求「一言」，
+    // 会在用户打开设置页时向第三方暴露 IP 与 UA，与本项目「不收集数据」的定位冲突，已移除。
     const text = view.querySelector(".about .hitokoto_text");
     const author = view.querySelector(".about .hitokoto_author");
-    const observer = new IntersectionObserver((entries) => visible = entries[0].isIntersecting);
-    const update = async () => {
-        if (!document.hidden && visible) {
-            const { hitokoto, creator } = await (await fetch("https://v1.hitokoto.cn")).json();
-            text.textContent = hitokoto;
-            author.textContent = creator;
-        }
-    }
-    observer.observe(text);
-    setInterval(update, 1000 * 10);
-    update();
+    if (text) text.textContent = "轻量 · 简洁 · 开源 · 福瑞";
+    if (author) author.textContent = "LiteLoaderQQNT";
 }
