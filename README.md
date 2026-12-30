@@ -76,18 +76,15 @@ application.asar     wrapper.node     major.node     package.json
 
 **第一步：完全退出 QQ**（托盘图标右键 → 退出，不是点窗口的 ×）
 
-**第二步：安装依赖**（仅首次需要）
-
-```bat
-cd launcher
-npm install
-```
-
-**第三步：双击运行安装脚本**
+**第二步：双击运行安装脚本**
 
 ```bat
 launcher\安装.bat
 ```
+
+> [!NOTE]
+> Release 版已内置所需依赖，解压即用，无需 `npm install`。
+> 仅当你从源码 Clone 时，才需要先在 `launcher` 目录执行一次 `npm install`。
 
 脚本会自动完成：
 
