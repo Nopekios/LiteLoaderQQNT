@@ -1,0 +1,9 @@
+{
+  "name": "ll-launcher-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LiteLoaderQQNT 安装/还原工具，仅本地使用",
+  "dependencies": {
+    "@electron/asar": "3.4.1"
+  }
+}
