@@ -177,8 +177,11 @@ jobs:
               ;;
           esac
 
-      # 判定是否预发布：v1.4.1-fix.3 / -beta / -rc 这类修复版与测试版
-      # 不应该占用 latest（否则用户点进仓库拿到的是修复版而不是稳定版）。
+      # 判定是否预发布。
+      # 注意：本项目的正式版本号格式就是 `1.4.1-fix.N`，fix 是修订标记而非预发布。
+      # 因此不能把 fix 列进判定——否则每个正式版都会被打上 prerelease，
+      # 永远不会成为仓库的 latest（v1.4.1-fix.4 首次发布就踩了这个坑）。
+      # 只有 beta / alpha / rc / pre 这类明确表示「未完成」的后缀才算预发布。
       - name: Determine prerelease flag
         id: pre
         shell: bash
@@ -189,7 +192,7 @@ jobs:
           if [ "$INPUT_PRERELEASE" = "true" ]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "手工指定为预发布"
-          elif [[ "$RELEASE_TAG" =~ -(fix|beta|alpha|rc|pre) ]]; then
+          elif [[ "$RELEASE_TAG" =~ -(beta|alpha|rc|pre) ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "tag 含预发布标记，自动标记为预发布：$RELEASE_TAG"
           else
