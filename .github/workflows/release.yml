@@ -358,16 +358,18 @@ jobs:
           echo "--- 校验 .bat 换行符 ---"
           BAT_COUNT=0
           while IFS= read -r -d '' bat; do
-            rel="${bat#"${PKG}/"}"
+            # bat 形如 <PKG>/launcher/install.bat，这正是 zip 内的条目路径，
+            # 直接拿去 unzip -p 即可。不要剥掉 <PKG>/ 前缀，否则匹配不到条目，
+            # unzip 返回 11（filename not matched），在 set -e 下会直接中断发布。
             BAT_COUNT=$((BAT_COUNT + 1))
 
-            cr_count=$(unzip -p "${PKG}.zip" "$rel" | tr -cd '\r' | wc -c)
-            lf_count=$(unzip -p "${PKG}.zip" "$rel" | tr -cd '\n' | wc -c)
+            cr_count=$(unzip -p "${PKG}.zip" "$bat" | tr -cd '\r' | wc -c)
+            lf_count=$(unzip -p "${PKG}.zip" "$bat" | tr -cd '\n' | wc -c)
 
             if [ "$cr_count" -eq "$lf_count" ] && [ "$cr_count" -gt 0 ]; then
-              echo "OK  CRLF 保留：${rel}（CR=${cr_count} LF=${lf_count}）"
+              echo "OK  CRLF 保留：${bat}（CR=${cr_count} LF=${lf_count}）"
             else
-              echo "::error file=${rel}::在 zip 内不是 CRLF 换行（CR=${cr_count} LF=${lf_count}），cmd.exe 将无法正确执行"
+              echo "::error file=${bat}::在 zip 内不是 CRLF 换行（CR=${cr_count} LF=${lf_count}），cmd.exe 将无法正确执行"
               exit 1
             fi
           done < <(find "${PKG}/launcher" -maxdepth 1 -type f -name '*.bat' -print0)
